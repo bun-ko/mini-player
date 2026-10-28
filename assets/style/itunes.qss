@@ -1,0 +1,166 @@
+QWidget {
+    color: #242424;
+    font-family: "Tahoma", "Segoe UI", sans-serif;
+    font-size: 11px;
+}
+
+QMainWindow, #root {
+    background: #d7dbe2;
+}
+
+#toolbar, #playbackBar {
+    background: #eef0f4;
+    border: 1px solid #8a9099;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+}
+
+#toolbar {
+    min-height: 34px;
+}
+
+#appTitle {
+    color: #263f66;
+    font-size: 13px;
+    font-weight: bold;
+    padding-left: 4px;
+}
+
+#toolbarButton, #secondaryButton {
+    background: #e4e7ec;
+    border: 1px solid #8a9099;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+    padding: 4px 12px;
+}
+
+#toolbarButton:hover, #secondaryButton:hover {
+    background: #d4e4f8;
+}
+
+#toolbarButton:pressed, #secondaryButton:pressed {
+    border-top-color: #8a9099;
+    border-left-color: #8a9099;
+    border-bottom-color: #ffffff;
+    border-right-color: #ffffff;
+}
+
+#sidebar, #songPanel {
+    background: #f5f6f8;
+    border: 1px solid #8a9099;
+}
+
+#sidebar {
+    min-width: 190px;
+}
+
+#sectionHeading {
+    color: #315887;
+    font-size: 10px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    padding: 2px 3px;
+}
+
+#playlistList {
+    background: #ffffff;
+    border: 1px solid #9aa1ab;
+    outline: none;
+    padding: 2px;
+}
+
+#playlistList::item {
+    padding: 6px 5px;
+}
+
+#playlistList::item:selected {
+    background: #3e6fa8;
+    color: #ffffff;
+}
+
+#songTable {
+    background: #ffffff;
+    alternate-background-color: #edf1f6;
+    border: 1px solid #9aa1ab;
+    gridline-color: #c7ccd4;
+    selection-background-color: #8db4df;
+    selection-color: #111111;
+}
+
+#songTable QHeaderView::section {
+    background: #dce1e8;
+    border: 1px solid #ffffff;
+    border-right-color: #9aa1ab;
+    border-bottom-color: #9aa1ab;
+    color: #263f66;
+    font-weight: bold;
+    padding: 4px 6px;
+}
+
+#playbackBar {
+    min-height: 42px;
+}
+
+#nowPlaying {
+    color: #263f66;
+    font-weight: bold;
+    padding-left: 3px;
+}
+
+#transportButton, #playButton {
+    background: #e4e7ec;
+    border: 1px solid #8a9099;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+    min-height: 22px;
+}
+
+#transportButton {
+    min-width: 28px;
+}
+
+#playButton {
+    color: #263f66;
+    font-weight: bold;
+    padding: 3px 14px;
+}
+
+#transportButton:pressed, #playButton:pressed {
+    border-top-color: #8a9099;
+    border-left-color: #8a9099;
+}
+
+#timeLabel {
+    color: #4a4a4a;
+    font-family: "Consolas", monospace;
+}
+
+#progressSlider::groove:horizontal {
+    background: #c4c9d1;
+    border: 1px solid #8a9099;
+    height: 7px;
+}
+
+#progressSlider::handle:horizontal {
+    background: #527eaf;
+    border: 1px solid #315477;
+    margin: -4px 0;
+    width: 10px;
+}
+
+QSplitter::handle {
+    background: #9ca3ad;
+    width: 4px;
+}
+
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: #e4e7ec;
+    border: 1px solid #9aa1ab;
+}
+
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+    background: #aeb5bf;
+    border: 1px solid #858c97;
+    min-height: 20px;
+    min-width: 20px;
+}

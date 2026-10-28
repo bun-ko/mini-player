@@ -1,22 +1,20 @@
-# starts the program
 import sys
+from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow
+from PySide6.QtWidgets import QApplication
+
+from src.ui.window import PlayerWindow
 
 
-app = QApplication(sys.argv)
+def main() -> int:
+    app = QApplication(sys.argv)
+    style_path = Path(__file__).parent / "assets" / "style" / "itunes.qss"
+    app.setStyleSheet(style_path.read_text(encoding="utf-8"))
 
-window = QMainWindow()
-window.setWindowTitle("My Music Player")
-window.resize(900, 600)
+    window = PlayerWindow()
+    window.show()
+    return app.exec()
 
-message = QLabel("Welcome to your music library!")
-message.setStyleSheet("font-size: 20px;")
-message.setAlignment(
-    __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.AlignmentFlag.AlignCenter
-)
 
-window.setCentralWidget(message)
-window.show()
-
-sys.exit(app.exec())
+if __name__ == "__main__":
+    sys.exit(main())
