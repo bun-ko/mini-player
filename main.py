@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 from src.ui.window import PlayerWindow
 
-
+# starts application, loads the QSS stylesheet
 def main() -> int:
     app = QApplication(sys.argv)
     style_path = Path(__file__).parent / "assets" / "style" / "itunes.qss"

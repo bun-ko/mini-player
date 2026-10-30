@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-
+# added PlayerWindow
 class PlayerWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
