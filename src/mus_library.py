@@ -1,8 +1,9 @@
 from dataclasses import dataclass
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
-from mutagen import File
+from mutagen import File, MutagenError
 
 from src.database import DATABASE_PATH
 
@@ -17,6 +18,13 @@ class Song:
     album: str
     duration: str
     file_path: str
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    imported: list[Song]
+    duplicates: list[Path]
+    failures: list[tuple[Path, str]]
 
 
 def _tag_value(tags: object, key: str, fallback: str) -> str:
@@ -40,6 +48,9 @@ def _format_duration(seconds: float) -> str:
 
 def read_song(path: Path) -> Song:
     """Read the metadata needed by the songs table from one audio file."""
+    if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported audio format: {path.suffix or 'no extension'}")
+
     audio = File(path, easy=True)
     if audio is None:
         raise ValueError(f"Unable to read audio metadata: {path}")
@@ -71,19 +82,69 @@ def scan_folder(folder: Path) -> list[Song]:
 
 def save_songs(songs: list[Song]) -> None:
     """Insert songs into the library, updating existing file paths."""
-    with sqlite3.connect(DATABASE_PATH) as connection:
-        connection.executemany(
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            connection.executemany(
+                """
+                INSERT INTO songs (title, artist, album, duration, file_path)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    title = excluded.title,
+                    artist = excluded.artist,
+                    album = excluded.album,
+                    duration = excluded.duration
+                """,
+                [
+                    (song.title, song.artist, song.album, song.duration, song.file_path)
+                    for song in songs
+                ],
+            )
+
+
+def load_songs() -> list[Song]:
+    """Load songs from the library in title order."""
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        rows = connection.execute(
             """
-            INSERT INTO songs (title, artist, album, duration, file_path)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(file_path) DO UPDATE SET
-                title = excluded.title,
-                artist = excluded.artist,
-                album = excluded.album,
-                duration = excluded.duration
-            """,
-            [
-                (song.title, song.artist, song.album, song.duration, song.file_path)
-                for song in songs
-            ],
-        )
+            SELECT title, artist, album, duration, file_path
+            FROM songs
+            ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE
+            """
+        ).fetchall()
+    return [Song(*row) for row in rows]
+
+
+def import_songs(paths: list[Path]) -> ImportResult:
+    """Read and insert new supported files, skipping existing paths."""
+    unique_paths: list[Path] = []
+    seen_paths: set[str] = set()
+    duplicates: list[Path] = []
+
+    for path in paths:
+        resolved_path = path.resolve()
+        path_key = str(resolved_path).casefold()
+        if path_key in seen_paths:
+            duplicates.append(resolved_path)
+        else:
+            seen_paths.add(path_key)
+            unique_paths.append(resolved_path)
+
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        existing_paths = {
+            str(Path(row[0]).resolve()).casefold()
+            for row in connection.execute("SELECT file_path FROM songs")
+        }
+
+    imported: list[Song] = []
+    failures: list[tuple[Path, str]] = []
+    for path in unique_paths:
+        if str(path).casefold() in existing_paths:
+            duplicates.append(path)
+            continue
+        try:
+            imported.append(read_song(path))
+        except (OSError, ValueError, MutagenError) as error:
+            failures.append((path, str(error)))
+
+    save_songs(imported)
+    return ImportResult(imported, duplicates, failures)
