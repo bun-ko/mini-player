@@ -4,6 +4,31 @@ QWidget {
     font-size: 11px;
 }
 
+QMessageBox {
+    background: #d7dbe2;
+    color: #242424;
+    min-width: 360px;
+}
+
+QMessageBox QLabel {
+    color: #242424;
+    background: transparent;
+}
+
+QMessageBox QPushButton {
+    background: #e4e7ec;
+    color: #242424;
+    border: 1px solid #8a9099;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+    min-width: 70px;
+    padding: 4px 12px;
+}
+
+QMessageBox QPushButton:hover {
+    background: #d4e4f8;
+}
+
 QMainWindow, #root {
     background: #d7dbe2;
 }
