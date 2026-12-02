@@ -20,7 +20,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.mus_library import ImportResult, Song, import_songs, load_songs
+from src.mus_library import (
+    ImportResult,
+    RelinkResult,
+    Song,
+    delete_song,
+    import_songs,
+    load_songs,
+    relink_missing_songs,
+)
+from src.database import get_library_root, set_library_root
 
 
 # added PlayerWindow
@@ -82,6 +91,18 @@ class PlayerWindow(QMainWindow):
         add_music.setToolTip("Import MP3 or WAV files")
         add_music.clicked.connect(self._add_music)
         layout.addWidget(add_music)
+
+        relink_music = QPushButton("Set Music Folder")
+        relink_music.setObjectName("toolbarButton")
+        relink_music.setToolTip("Choose the local folder containing your music")
+        relink_music.clicked.connect(self._relink_missing)
+        layout.addWidget(relink_music)
+
+        delete_music = QPushButton("Delete Song")
+        delete_music.setObjectName("toolbarButton")
+        delete_music.setToolTip("Remove the selected song from the library")
+        delete_music.clicked.connect(self._delete_selected_song)
+        layout.addWidget(delete_music)
 
         for label in ("Library", "View", "Options"):
             button = QPushButton(label)
@@ -158,6 +179,15 @@ class PlayerWindow(QMainWindow):
                 self._song_table.setItem(row, column, item)
 
     def _add_music(self) -> None:
+        if get_library_root() is None:
+            self._show_message(
+                QMessageBox.Icon.Information,
+                self,
+                "Set Music Folder",
+                "Choose your music folder before adding songs.",
+            )
+            return
+
         file_paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Add Music",
@@ -170,6 +200,96 @@ class PlayerWindow(QMainWindow):
         result = import_songs([Path(file_path) for file_path in file_paths])
         self._populate_song_table(load_songs())
         self._show_import_result(result)
+
+    def _relink_missing(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Choose Your Local Music Folder",
+        )
+        if not folder:
+            return
+
+        set_library_root(Path(folder))
+        result = relink_missing_songs(Path(folder))
+        self._populate_song_table(load_songs())
+        self._show_relink_result(result)
+
+    def _delete_selected_song(self) -> None:
+        if self._song_table is None:
+            return
+
+        row = self._song_table.currentRow()
+        if not 0 <= row < len(self._songs):
+            self._show_message(
+                QMessageBox.Icon.Information,
+                self,
+                "Delete Song",
+                "Select a song first.",
+            )
+            return
+
+        song = self._songs[row]
+        answer = self._show_message(
+            QMessageBox.Icon.Question,
+            self,
+            "Delete Song",
+            f'Remove "{song.title}" from your library?\n\n'
+            "The audio file will not be deleted.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        if self._current_song_index == row:
+            self._player.stop()
+            self._player.setSource(QUrl())
+            self._current_song_index = -1
+            if self._now_playing is not None:
+                self._now_playing.setText("No song selected")
+        elif self._current_song_index > row:
+            self._current_song_index -= 1
+
+        delete_song(song.file_path)
+        self._populate_song_table(load_songs())
+
+    @staticmethod
+    def _show_message(
+        icon: QMessageBox.Icon,
+        parent: QWidget,
+        title: str,
+        text: str,
+        buttons: QMessageBox.StandardButton = QMessageBox.StandardButton.Ok,
+        default_button: QMessageBox.StandardButton = QMessageBox.StandardButton.Ok,
+    ) -> QMessageBox.StandardButton:
+        message = QMessageBox(icon, title, text, buttons, parent)
+        message.setDefaultButton(default_button)
+        message.exec()
+        return message.standardButton(message.clickedButton())
+
+    def _show_relink_result(self, result: RelinkResult) -> None:
+        details = [f"Relinked: {result.relinked}"]
+        if result.missing:
+            details.append(f"Not found: {len(result.missing)}")
+            details.extend(f"- {name}" for name in result.missing)
+        if result.ambiguous:
+            details.append(f"Multiple matches: {len(result.ambiguous)}")
+            details.extend(f"- {name}" for name in result.ambiguous)
+
+        if result.missing or result.ambiguous:
+            self._show_message(
+                QMessageBox.Icon.Warning,
+                self,
+                "Relink Results",
+                "\n".join(details),
+            )
+        else:
+            self._show_message(
+                QMessageBox.Icon.Information,
+                self,
+                "Relink Results",
+                "\n".join(details),
+            )
 
     def _show_import_result(self, result: ImportResult) -> None:
         details: list[str] = []
@@ -184,11 +304,26 @@ class PlayerWindow(QMainWindow):
             )
 
         if result.failures:
-            QMessageBox.warning(self, "Music Import Warning", "\n".join(details))
+            self._show_message(
+                QMessageBox.Icon.Warning,
+                self,
+                "Music Import Warning",
+                "\n".join(details),
+            )
         elif result.duplicates:
-            QMessageBox.information(self, "Music Import", "\n".join(details))
+            self._show_message(
+                QMessageBox.Icon.Information,
+                self,
+                "Music Import",
+                "\n".join(details),
+            )
         else:
-            QMessageBox.information(self, "Music Import", "\n".join(details))
+            self._show_message(
+                QMessageBox.Icon.Information,
+                self,
+                "Music Import",
+                "\n".join(details),
+            )
 
     def _connect_player_signals(self) -> None:
         self._player.positionChanged.connect(self._update_position)
@@ -205,6 +340,7 @@ class PlayerWindow(QMainWindow):
 
         song = self._songs[index]
         self._current_song_index = index
+        assert self._song_table is not None
         self._song_table.selectRow(index)
         self._player.setSource(QUrl.fromLocalFile(song.file_path))
         self._player.play()
@@ -260,7 +396,12 @@ class PlayerWindow(QMainWindow):
         self, _error: QMediaPlayer.Error, error_string: str
     ) -> None:
         if error_string:
-            QMessageBox.warning(self, "Playback Error", error_string)
+            self._show_message(
+                QMessageBox.Icon.Warning,
+                self,
+                "Playback Error",
+                error_string,
+            )
 
     @staticmethod
     def _format_time(milliseconds: int) -> str:

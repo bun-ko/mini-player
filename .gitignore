@@ -12,3 +12,4 @@ __pycache__/
 
 # Local databases and generated files
 *.db
+library_root.txt

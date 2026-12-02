@@ -33,3 +33,13 @@ def initialize_database() -> None:
                 )
                 """
             )
+            columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(songs)")
+            }
+            if "file_path" not in columns:
+                raise RuntimeError("The songs database has an unsupported schema.")
+
+            paths = [row[0] for row in connection.execute("SELECT file_path FROM songs")]
+            if any(Path(path).is_absolute() for path in paths):
+                connection.execute("DELETE FROM songs")
