@@ -60,6 +60,29 @@ def initialize_database() -> None:
                 WHERE date_added GLOB '????-??-?? ??:??:??'
                 """
             )
+            library_root = _saved_library_root()
+            song_paths = connection.execute(
+                "SELECT id, file_path FROM songs"
+            ).fetchall()
+            relative_paths = [
+                (song_id, Path(file_path))
+                for song_id, file_path in song_paths
+                if not Path(file_path).is_absolute()
+            ]
+            if relative_paths and library_root is None:
+                raise RuntimeError(
+                    "The saved music folder is missing, so existing song paths "
+                    "cannot be resolved. Restore its path or re-add those songs."
+                )
+            if library_root is not None:
+                for song_id, relative_path in relative_paths:
+                    connection.execute(
+                        "UPDATE songs SET file_path = ? WHERE id = ?",
+                        (
+                            str((library_root / relative_path).resolve()),
+                            song_id,
+                        ),
+                    )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS playlists (
@@ -84,16 +107,8 @@ def initialize_database() -> None:
             )
 
 
-def get_library_root() -> Path | None:
+def _saved_library_root() -> Path | None:
     if not LIBRARY_ROOT_PATH.exists():
         return None
     root = LIBRARY_ROOT_PATH.read_text(encoding="utf-8").strip()
     return Path(root) if root else None
-
-
-def set_library_root(root: Path) -> None:
-    LOCAL_DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    LIBRARY_ROOT_PATH.write_text(
-        str(root.resolve()),
-        encoding="utf-8",
-    )

@@ -29,6 +29,67 @@ QMessageBox QPushButton:hover {
     background: #d4e4f8;
 }
 
+QInputDialog {
+    background: #d7dbe2;
+    color: #242424;
+}
+
+QInputDialog QLabel {
+    background: transparent;
+    color: #242424;
+}
+
+QInputDialog QLineEdit {
+    background: #ffffff;
+    color: #242424;
+    border: 1px solid #8a9099;
+    padding: 4px;
+    selection-background-color: #3e6fa8;
+    selection-color: #ffffff;
+}
+
+QInputDialog QPushButton {
+    background: #e4e7ec;
+    color: #242424;
+    border: 1px solid #8a9099;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+    min-width: 70px;
+    padding: 4px 12px;
+}
+
+QInputDialog QPushButton:hover {
+    background: #d4e4f8;
+}
+
+QMenu {
+    background: #f5f6f8;
+    color: #242424;
+    border: 1px solid #8a9099;
+    padding: 3px;
+}
+
+QMenu::item {
+    background: transparent;
+    color: #242424;
+    padding: 5px 24px 5px 8px;
+}
+
+QMenu::item:selected {
+    background: #3e6fa8;
+    color: #ffffff;
+}
+
+QMenu::item:disabled {
+    color: #777777;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #c7ccd4;
+    margin: 3px 4px;
+}
+
 QMainWindow, #root {
     background: #d7dbe2;
 }

@@ -6,10 +6,16 @@ import sqlite3
 
 from mutagen import File, MutagenError
 
-from src.database import DATABASE_PATH, get_library_root
+from src.database import DATABASE_PATH
 
 
 SUPPORTED_EXTENSIONS = {".mp3", ".wav"}
+_ID3_FRAME_KEYS = {
+    "title": "TIT2",
+    "artist": "TPE1",
+    "albumartist": "TPE2",
+    "album": "TALB",
+}
 
 
 @dataclass(frozen=True)
@@ -33,13 +39,7 @@ class ImportResult:
     imported: list[Song]
     duplicates: list[Path]
     failures: list[tuple[Path, str]]
-
-
-@dataclass(frozen=True)
-class RelinkResult:
-    relinked: int
-    missing: list[str]
-    ambiguous: list[str]
+    metadata_refreshed: int = 0
 
 
 def _tag_value(tags: object, key: str, fallback: str) -> str:
@@ -48,10 +48,15 @@ def _tag_value(tags: object, key: str, fallback: str) -> str:
 
     value = tags.get(key)
     if not value:
+        frame_key = _ID3_FRAME_KEYS.get(key)
+        if frame_key is not None:
+            value = tags.get(frame_key)
+    if not value:
         return fallback
 
+    value = getattr(value, "text", value)
     if isinstance(value, list):
-        return str(value[0])
+        return str(value[0]) if value else fallback
     return str(value)
 
 
@@ -77,7 +82,8 @@ def read_song(path: Path) -> Song:
 
     if audio.tags:
         title = _tag_value(audio.tags, "title", title)
-        artist = _tag_value(audio.tags, "artist", artist)
+        track_artist = _tag_value(audio.tags, "artist", artist)
+        artist = _tag_value(audio.tags, "albumartist", track_artist)
         album = _tag_value(audio.tags, "album", album)
 
     if audio.info:
@@ -118,7 +124,7 @@ def save_songs(songs: list[Song]) -> None:
                         song.artist,
                         song.album,
                         song.duration,
-                        _relative_path(song.file_path),
+                        str(Path(song.file_path).resolve()),
                         date_added,
                     )
                     for song in songs
@@ -149,11 +155,10 @@ def load_songs(playlist_id: int | None = None) -> list[Song]:
 
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         rows = connection.execute(query, parameters).fetchall()
-    root = get_library_root()
     return [
         Song(
             *row[:4],
-            str(root / row[4]) if root else row[4],
+            row[4],
             row[5],
         )
         for row in rows
@@ -276,92 +281,39 @@ def import_songs(paths: list[Path]) -> ImportResult:
 
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         existing_paths = {
-            row[0].casefold()
+            row[0].casefold(): row[0]
             for row in connection.execute("SELECT file_path FROM songs")
         }
 
     imported: list[Song] = []
+    metadata_updates: list[Song] = []
     failures: list[tuple[Path, str]] = []
     for path in unique_paths:
-        try:
-            relative_path = _relative_path(str(path))
-        except (RuntimeError, ValueError) as error:
-            failures.append((path, str(error)))
-            continue
-
-        if relative_path.casefold() in existing_paths:
+        stored_path = existing_paths.get(str(path).casefold())
+        if stored_path is not None:
             duplicates.append(path)
+            try:
+                song = read_song(path)
+                metadata_updates.append(
+                    Song(
+                        song.title,
+                        song.artist,
+                        song.album,
+                        song.duration,
+                        stored_path,
+                    )
+                )
+            except (OSError, ValueError, MutagenError) as error:
+                failures.append((path, str(error)))
             continue
         try:
             imported.append(read_song(path))
         except (OSError, ValueError, MutagenError) as error:
             failures.append((path, str(error)))
 
-    save_songs(imported)
-    return ImportResult(imported, duplicates, failures)
-
-
-def _relative_path(file_path: str) -> str:
-    root = get_library_root()
-    if root is None:
-        raise RuntimeError("Choose a music folder before importing songs.")
-    try:
-        return str(Path(file_path).resolve().relative_to(root.resolve()))
-    except ValueError as error:
-        raise ValueError(f"Song is outside the selected music folder: {file_path}") from error
+    save_songs(imported + metadata_updates)
+    return ImportResult(imported, duplicates, failures, len(metadata_updates))
 
 
 def _stored_path(file_path: str) -> str:
-    if get_library_root() is None:
-        return str(Path(file_path).resolve())
-    return _relative_path(file_path)
-
-
-def relink_missing_songs(folder: Path) -> RelinkResult:
-    """Update missing library paths by matching their filenames in a folder."""
-    local_files: dict[str, list[Path]] = {}
-    for path in folder.rglob("*"):
-        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
-            local_files.setdefault(path.name.casefold(), []).append(path.resolve())
-
-    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
-        rows = connection.execute(
-            "SELECT file_path FROM songs"
-        ).fetchall()
-        root = get_library_root()
-        if root is None:
-            return RelinkResult(0, [Path(row[0]).name for row in rows], [])
-        root = root.resolve()
-        existing_paths = {str(Path(row[0])).casefold() for row in rows}
-        missing_paths = [
-            Path(row[0])
-            for row in rows
-            if Path(row[0]).is_absolute() or not (root / row[0]).is_file()
-        ]
-
-        relinked = 0
-        missing: list[str] = []
-        ambiguous: list[str] = []
-        for old_path in missing_paths:
-            matches = local_files.get(old_path.name.casefold(), [])
-            if len(matches) == 1:
-                relative_match = str(matches[0].relative_to(root))
-                relative_key = relative_match.casefold()
-                old_key = str(old_path).casefold()
-                if relative_key in existing_paths and relative_key != old_key:
-                    ambiguous.append(old_path.name)
-                    continue
-                connection.execute(
-                    "UPDATE songs SET file_path = ? WHERE file_path = ?",
-                    (relative_match, str(old_path)),
-                )
-                existing_paths.discard(old_key)
-                existing_paths.add(relative_key)
-                relinked += 1
-            elif not matches:
-                missing.append(old_path.name)
-            else:
-                ambiguous.append(old_path.name)
-        connection.commit()
-
-    return RelinkResult(relinked, missing, ambiguous)
+    return str(Path(file_path).resolve())

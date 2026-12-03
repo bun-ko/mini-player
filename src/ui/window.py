@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
 from src.mus_library import (
     ImportResult,
     Playlist,
-    RelinkResult,
     Song,
     add_songs_to_playlist,
     create_playlist,
@@ -37,10 +36,8 @@ from src.mus_library import (
     import_songs,
     list_playlists,
     load_songs,
-    relink_missing_songs,
     remove_song_from_playlist,
 )
-from src.database import get_library_root, set_library_root
 
 
 # added PlayerWindow
@@ -112,22 +109,11 @@ class PlayerWindow(QMainWindow):
         add_music.clicked.connect(self._add_music)
         layout.addWidget(add_music)
 
-        relink_music = QPushButton("Set Music Folder")
-        relink_music.setObjectName("toolbarButton")
-        relink_music.setToolTip("Choose the local folder containing your music")
-        relink_music.clicked.connect(self._relink_missing)
-        layout.addWidget(relink_music)
-
         delete_music = QPushButton("Delete Song")
         delete_music.setObjectName("toolbarButton")
         delete_music.setToolTip("Remove the selected song from the library")
         delete_music.clicked.connect(self._delete_selected_song)
         layout.addWidget(delete_music)
-
-        for label in ("Library", "View", "Options"):
-            button = QPushButton(label)
-            button.setObjectName("toolbarButton")
-            layout.addWidget(button)
 
         return toolbar
 
@@ -189,7 +175,7 @@ class PlayerWindow(QMainWindow):
         table = QTableWidget(0, 5)
         table.setObjectName("songTable")
         table.setHorizontalHeaderLabels(
-            ["Title", "Artist", "Album", "Length", "Date Added (UTC)"]
+            ["Title", "Album Artist", "Album", "Length", "Date Added (UTC)"]
         )
         table.setAlternatingRowColors(True)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -473,15 +459,6 @@ class PlayerWindow(QMainWindow):
         self._refresh_playlist_tab(playlist_id)
 
     def _add_music(self) -> None:
-        if get_library_root() is None:
-            self._show_message(
-                QMessageBox.Icon.Information,
-                self,
-                "Set Music Folder",
-                "Choose your music folder before adding songs.",
-            )
-            return
-
         file_paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Add Music",
@@ -494,19 +471,6 @@ class PlayerWindow(QMainWindow):
         result = import_songs([Path(file_path) for file_path in file_paths])
         self._refresh_all_tables()
         self._show_import_result(result)
-
-    def _relink_missing(self) -> None:
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Choose Your Local Music Folder",
-        )
-        if not folder:
-            return
-
-        set_library_root(Path(folder))
-        result = relink_missing_songs(Path(folder))
-        self._refresh_all_tables()
-        self._show_relink_result(result)
 
     def _delete_selected_song(self) -> None:
         table = self._current_song_table()
@@ -585,36 +549,14 @@ class PlayerWindow(QMainWindow):
         message.exec()
         return message.standardButton(message.clickedButton())
 
-    def _show_relink_result(self, result: RelinkResult) -> None:
-        details = [f"Relinked: {result.relinked}"]
-        if result.missing:
-            details.append(f"Not found: {len(result.missing)}")
-            details.extend(f"- {name}" for name in result.missing)
-        if result.ambiguous:
-            details.append(f"Multiple matches: {len(result.ambiguous)}")
-            details.extend(f"- {name}" for name in result.ambiguous)
-
-        if result.missing or result.ambiguous:
-            self._show_message(
-                QMessageBox.Icon.Warning,
-                self,
-                "Relink Results",
-                "\n".join(details),
-            )
-        else:
-            self._show_message(
-                QMessageBox.Icon.Information,
-                self,
-                "Relink Results",
-                "\n".join(details),
-            )
-
     def _show_import_result(self, result: ImportResult) -> None:
         details: list[str] = []
         if result.imported:
             details.append(f"Imported: {len(result.imported)}")
         if result.duplicates:
-            details.append(f"Skipped duplicates: {len(result.duplicates)}")
+            details.append(f"Duplicate files: {len(result.duplicates)}")
+        if result.metadata_refreshed:
+            details.append(f"Metadata refreshed: {result.metadata_refreshed}")
         if result.failures:
             details.append(f"Could not read: {len(result.failures)}")
             details.extend(
