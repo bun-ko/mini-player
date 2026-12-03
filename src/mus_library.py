@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
@@ -18,6 +19,13 @@ class Song:
     album: str
     duration: str
     file_path: str
+    date_added: str = ""
+
+
+@dataclass(frozen=True)
+class Playlist:
+    id: int
+    name: str
 
 
 @dataclass(frozen=True)
@@ -89,12 +97,15 @@ def scan_folder(folder: Path) -> list[Song]:
 
 def save_songs(songs: list[Song]) -> None:
     """Insert songs into the library, updating existing file paths."""
+    date_added = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         with connection:
             connection.executemany(
                 """
-                INSERT INTO songs (title, artist, album, duration, file_path)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO songs (
+                    title, artist, album, duration, file_path, date_added
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(file_path) DO UPDATE SET
                     title = excluded.title,
                     artist = excluded.artist,
@@ -108,39 +119,140 @@ def save_songs(songs: list[Song]) -> None:
                         song.album,
                         song.duration,
                         _relative_path(song.file_path),
+                        date_added,
                     )
                     for song in songs
                 ],
             )
 
 
-def load_songs() -> list[Song]:
-    """Load songs from the library in title order."""
+def load_songs(playlist_id: int | None = None) -> list[Song]:
+    """Load songs from the library or a user playlist."""
+    select = """
+        SELECT songs.title, songs.artist, songs.album, songs.duration,
+               songs.file_path, songs.date_added
+        FROM songs
+    """
+    if playlist_id is not None:
+        query = (
+            select
+            + """
+            JOIN playlist_songs ON playlist_songs.song_id = songs.id
+            WHERE playlist_songs.playlist_id = ?
+            ORDER BY songs.title COLLATE NOCASE, songs.artist COLLATE NOCASE
+            """
+        )
+        parameters = (playlist_id,)
+    else:
+        query = select + " ORDER BY songs.title COLLATE NOCASE, songs.artist COLLATE NOCASE"
+        parameters = ()
+
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
-        rows = connection.execute(
-            """
-            SELECT title, artist, album, duration, file_path
-            FROM songs
-            ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE
-            """
-        ).fetchall()
+        rows = connection.execute(query, parameters).fetchall()
     root = get_library_root()
     return [
-        Song(*row[:4], str(root / row[4]) if root else row[4])
+        Song(
+            *row[:4],
+            str(root / row[4]) if root else row[4],
+            row[5],
+        )
         for row in rows
     ]
 
 
-def delete_song(file_path: str) -> None:
-    """Remove a song from the library without deleting its audio file."""
-    root = get_library_root()
-    stored_path = (
-        _relative_path(file_path)
-        if root is not None
-        else str(Path(file_path).resolve())
-    )
+def list_playlists() -> list[Playlist]:
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        rows = connection.execute(
+            "SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+    return [Playlist(*row) for row in rows]
+
+
+def create_playlist(name: str) -> Playlist:
+    normalized_name = name.strip()
+    if not normalized_name:
+        raise ValueError("Playlist name cannot be empty.")
+
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         with connection:
+            cursor = connection.execute(
+                "INSERT INTO playlists (name) VALUES (?)",
+                (normalized_name,),
+            )
+            playlist_id = cursor.lastrowid
+    if playlist_id is None:
+        raise RuntimeError("The playlist was not created.")
+    return Playlist(playlist_id, normalized_name)
+
+
+def delete_playlist(playlist_id: int) -> None:
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            connection.execute(
+                "DELETE FROM playlist_songs WHERE playlist_id = ?",
+                (playlist_id,),
+            )
+            cursor = connection.execute(
+                "DELETE FROM playlists WHERE id = ?",
+                (playlist_id,),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("The playlist no longer exists.")
+
+
+def add_songs_to_playlist(playlist_id: int, file_paths: list[str]) -> int:
+    added = 0
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            if connection.execute(
+                "SELECT 1 FROM playlists WHERE id = ?",
+                (playlist_id,),
+            ).fetchone() is None:
+                raise ValueError("The playlist no longer exists.")
+
+            for file_path in file_paths:
+                stored_path = _stored_path(file_path)
+                song = connection.execute(
+                    "SELECT id FROM songs WHERE file_path = ?",
+                    (stored_path,),
+                ).fetchone()
+                if song is None:
+                    raise ValueError(f"Song is not in the library: {file_path}")
+                cursor = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO playlist_songs (playlist_id, song_id)
+                    VALUES (?, ?)
+                    """,
+                    (playlist_id, song[0]),
+                )
+                added += cursor.rowcount
+    return added
+
+
+def remove_song_from_playlist(playlist_id: int, file_path: str) -> None:
+    stored_path = _stored_path(file_path)
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            connection.execute(
+                """
+                DELETE FROM playlist_songs
+                WHERE playlist_id = ?
+                  AND song_id = (SELECT id FROM songs WHERE file_path = ?)
+                """,
+                (playlist_id, stored_path),
+            )
+
+
+def delete_song(file_path: str) -> None:
+    """Remove a song from the library without deleting its audio file."""
+    stored_path = _stored_path(file_path)
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            connection.execute(
+                "DELETE FROM playlist_songs WHERE song_id = "
+                "(SELECT id FROM songs WHERE file_path = ?)",
+                (stored_path,),
+            )
             connection.execute(
                 "DELETE FROM songs WHERE file_path = ?",
                 (stored_path,),
@@ -197,6 +309,12 @@ def _relative_path(file_path: str) -> str:
         return str(Path(file_path).resolve().relative_to(root.resolve()))
     except ValueError as error:
         raise ValueError(f"Song is outside the selected music folder: {file_path}") from error
+
+
+def _stored_path(file_path: str) -> str:
+    if get_library_root() is None:
+        return str(Path(file_path).resolve())
+    return _relative_path(file_path)
 
 
 def relink_missing_songs(folder: Path) -> RelinkResult:

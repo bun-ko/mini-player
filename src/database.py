@@ -36,7 +36,8 @@ def initialize_database() -> None:
                     artist TEXT,
                     album TEXT,
                     duration TEXT,
-                    file_path TEXT NOT NULL UNIQUE
+                    file_path TEXT NOT NULL UNIQUE,
+                    date_added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
@@ -46,6 +47,41 @@ def initialize_database() -> None:
             }
             if "file_path" not in columns:
                 raise RuntimeError("The songs database has an unsupported schema.")
+            if "date_added" not in columns:
+                connection.execute("ALTER TABLE songs ADD COLUMN date_added TEXT")
+            connection.execute(
+                "UPDATE songs SET date_added = CURRENT_TIMESTAMP "
+                "WHERE date_added IS NULL OR date_added = ''"
+            )
+            connection.execute(
+                """
+                UPDATE songs
+                SET date_added = strftime('%Y-%m-%dT%H:%M:%S+00:00', date_added)
+                WHERE date_added GLOB '????-??-?? ??:??:??'
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS playlist_songs (
+                    playlist_id INTEGER NOT NULL,
+                    song_id INTEGER NOT NULL,
+                    PRIMARY KEY (playlist_id, song_id),
+                    FOREIGN KEY (playlist_id) REFERENCES playlists(id)
+                        ON DELETE CASCADE,
+                    FOREIGN KEY (song_id) REFERENCES songs(id)
+                        ON DELETE CASCADE
+                )
+                """
+            )
 
 
 def get_library_root() -> Path | None:
