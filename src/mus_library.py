@@ -133,11 +133,17 @@ def load_songs() -> list[Song]:
 
 def delete_song(file_path: str) -> None:
     """Remove a song from the library without deleting its audio file."""
+    root = get_library_root()
+    stored_path = (
+        _relative_path(file_path)
+        if root is not None
+        else str(Path(file_path).resolve())
+    )
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         with connection:
             connection.execute(
                 "DELETE FROM songs WHERE file_path = ?",
-                (_relative_path(file_path),),
+                (stored_path,),
             )
 
 
@@ -165,7 +171,13 @@ def import_songs(paths: list[Path]) -> ImportResult:
     imported: list[Song] = []
     failures: list[tuple[Path, str]] = []
     for path in unique_paths:
-        if _relative_path(str(path)).casefold() in existing_paths:
+        try:
+            relative_path = _relative_path(str(path))
+        except (RuntimeError, ValueError) as error:
+            failures.append((path, str(error)))
+            continue
+
+        if relative_path.casefold() in existing_paths:
             duplicates.append(path)
             continue
         try:
@@ -201,12 +213,13 @@ def relink_missing_songs(folder: Path) -> RelinkResult:
         root = get_library_root()
         if root is None:
             return RelinkResult(0, [Path(row[0]).name for row in rows], [])
+        root = root.resolve()
+        existing_paths = {str(Path(row[0])).casefold() for row in rows}
         missing_paths = [
             Path(row[0])
             for row in rows
-            if not (root / row[0]).is_file()
+            if Path(row[0]).is_absolute() or not (root / row[0]).is_file()
         ]
-        existing_paths = {row[0] for row in rows}
 
         relinked = 0
         missing: list[str] = []
@@ -214,12 +227,18 @@ def relink_missing_songs(folder: Path) -> RelinkResult:
         for old_path in missing_paths:
             matches = local_files.get(old_path.name.casefold(), [])
             if len(matches) == 1:
-                relative_match = str(matches[0].relative_to(root)).casefold()
+                relative_match = str(matches[0].relative_to(root))
+                relative_key = relative_match.casefold()
+                old_key = str(old_path).casefold()
+                if relative_key in existing_paths and relative_key != old_key:
+                    ambiguous.append(old_path.name)
+                    continue
                 connection.execute(
                     "UPDATE songs SET file_path = ? WHERE file_path = ?",
                     (relative_match, str(old_path)),
                 )
-                existing_paths.add(relative_match)
+                existing_paths.discard(old_key)
+                existing_paths.add(relative_key)
                 relinked += 1
             elif not matches:
                 missing.append(old_path.name)
