@@ -1,6 +1,6 @@
 # Mini-Player
 
-For now, run the `.bat` for now: double-click [`run.bat`](./run.bat) to start the app.
+For now, run the `.bat` for now: double-click [`run.bat`] to start the app.
 It creates a local virtual environment and installs the required packages if needed.
 
 ## What this project is
@@ -10,7 +10,7 @@ imports audio files into a local library and plays them from their existing
 locations. The library database is stored per computer in
 `%LOCALAPPDATA%\MiniPlayer`. The audio files themselves are not copied there. The current supported audio formats are MP3 and WAV
 
-## What this project isnt
+## What this project is not
 
 a good project
 
