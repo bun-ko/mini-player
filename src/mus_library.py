@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 
 from mutagen import File, MutagenError
+from mutagen.id3 import TALB, TIT2, TPE2
 
 from src.database import DATABASE_PATH
 
@@ -15,6 +16,11 @@ _ID3_FRAME_KEYS = {
     "artist": "TPE1",
     "albumartist": "TPE2",
     "album": "TALB",
+}
+_EDITABLE_METADATA_FIELDS = {
+    "title": ("title", "TIT2", TIT2),
+    "artist": ("artist", "TPE2", TPE2),
+    "album": ("album", "TALB", TALB),
 }
 
 
@@ -90,6 +96,75 @@ def read_song(path: Path) -> Song:
         duration = _format_duration(audio.info.length)
 
     return Song(title, artist, album, duration, str(path.resolve()))
+
+
+def update_song_metadata(file_path: str, field: str, value: str) -> None:
+    """Update an editable ID3 field in the audio file and local library."""
+    metadata_field = _EDITABLE_METADATA_FIELDS.get(field)
+    if metadata_field is None:
+        raise ValueError(f"Unsupported metadata field: {field}")
+
+    column, frame_key, frame_type = metadata_field
+    normalized_value = value.strip()
+    if not normalized_value:
+        raise ValueError(f"{field.title()} cannot be empty.")
+
+    path = Path(_stored_path(file_path))
+    if path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported audio format: {path.suffix or 'no extension'}")
+
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        with connection:
+            if connection.execute(
+                "SELECT 1 FROM songs WHERE file_path = ?",
+                (str(path),),
+            ).fetchone() is None:
+                raise ValueError("The song is no longer in the library.")
+
+            try:
+                audio = File(path, easy=False)
+                if audio is None:
+                    raise ValueError(f"Unable to read audio metadata: {path}")
+                if audio.tags is None:
+                    audio.add_tags()
+                if audio.tags is None:
+                    raise ValueError(f"Unable to create audio tags: {path}")
+                audio.tags[frame_key] = frame_type(
+                    encoding=3,
+                    text=[normalized_value],
+                )
+                audio.save()
+            except (OSError, MutagenError) as error:
+                raise ValueError(
+                    f"Unable to write metadata to {path.name}: {error}"
+                ) from error
+
+            connection.execute(
+                f"UPDATE songs SET {column} = ? WHERE file_path = ?",
+                (normalized_value, str(path)),
+            )
+
+
+def read_embedded_artwork(path: Path) -> bytes | None:
+    """Return a track's embedded front cover, if one is available."""
+    if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return None
+
+    try:
+        audio = File(path, easy=False)
+    except (OSError, MutagenError):
+        return None
+    if audio is None or audio.tags is None:
+        return None
+
+    pictures = audio.tags.getall("APIC")
+    front_cover = next(
+        (picture.data for picture in pictures if picture.type == 3 and picture.data),
+        None,
+    )
+    if front_cover is not None:
+        return front_cover
+    return next((picture.data for picture in pictures if picture.data), None)
 
 
 def scan_folder(folder: Path) -> list[Song]:

@@ -1,11 +1,21 @@
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QPoint, QUrl, Qt
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QSize, QUrl, Qt
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QKeySequence,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QFrame,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -29,6 +39,7 @@ from src.mus_library import (
     ImportResult,
     Playlist,
     Song,
+    SUPPORTED_EXTENSIONS,
     add_songs_to_playlist,
     create_playlist,
     delete_song,
@@ -36,8 +47,64 @@ from src.mus_library import (
     import_songs,
     list_playlists,
     load_songs,
+    read_embedded_artwork,
     remove_song_from_playlist,
+    update_song_metadata,
 )
+
+ALBUM_ART_PLACEHOLDER_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "assets"
+    / "images"
+    / "album-art-placeholder.png"
+)
+ALBUM_ART_SIZE = QSize(128, 128)
+
+
+def _format_relative_date(date_added: str) -> str:
+    if not date_added:
+        return ""
+    try:
+        timestamp = datetime.fromisoformat(date_added)
+    except ValueError:
+        return date_added
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    added_date = timestamp.astimezone().date()
+    today = datetime.now().astimezone().date()
+    days_ago = (today - added_date).days
+
+    if days_ago == 0:
+        return "Today"
+    if days_ago == 1:
+        return "Yesterday"
+    if days_ago < 0:
+        days_ahead = -days_ago
+        return "Tomorrow" if days_ahead == 1 else f"In {days_ahead} days"
+    if days_ago < 7:
+        return f"{days_ago} days ago"
+
+    weeks_ago = days_ago // 7
+    months_ago = (today.year - added_date.year) * 12 + today.month - added_date.month
+    if today.day < added_date.day:
+        months_ago -= 1
+    if months_ago < 1:
+        return f"{weeks_ago} weeks ago"
+    if months_ago < 12:
+        return f"{months_ago} month{'s' if months_ago != 1 else ''} ago"
+
+    years_ago = months_ago // 12
+    return f"{years_ago} year{'s' if years_ago != 1 else ''} ago"
+
+
+class DateAddedItem(QTableWidgetItem):
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if not isinstance(other, DateAddedItem):
+            return super().__lt__(other)
+        added_date = str(self.data(Qt.ItemDataRole.UserRole) or "")
+        other_added_date = str(other.data(Qt.ItemDataRole.UserRole) or "")
+        return added_date < other_added_date
 
 
 # added PlayerWindow
@@ -58,11 +125,15 @@ class PlayerWindow(QMainWindow):
         self._table_songs: dict[QTableWidget, dict[str, Song]] = {}
         self._playlist_pages: dict[int, QWidget] = {}
         self._playlists: dict[int, Playlist] = {}
-        self._now_playing: QLabel | None = None
         self._play_button: QPushButton | None = None
         self._elapsed_label: QLabel | None = None
         self._duration_label: QLabel | None = None
         self._progress_slider: QSlider | None = None
+        self._file_drop_targets: set[QWidget] = set()
+        self._artwork_pixmaps: dict[str, QPixmap] = {}
+        self._previewed_song_path: str | None = None
+        self._track_preview_art: QLabel | None = None
+        self._track_preview_title: QLabel | None = None
         self._build_ui()
         self._connect_player_signals()
         if self._view_tabs is not None:
@@ -90,6 +161,28 @@ class PlayerWindow(QMainWindow):
         root_layout.addWidget(self._build_playback_bar())
 
         self.setCentralWidget(root)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched not in self._file_drop_targets:
+            return super().eventFilter(watched, event)
+
+        if isinstance(event, (QDragEnterEvent, QDragMoveEvent)):
+            if self._dropped_audio_files(event.mimeData()):
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+            return True
+
+        if isinstance(event, QDropEvent):
+            paths = self._dropped_audio_files(event.mimeData())
+            if paths:
+                event.acceptProposedAction()
+                self._import_music_files(paths)
+            else:
+                event.ignore()
+            return True
+
+        return super().eventFilter(watched, event)
 
     def _build_toolbar(self) -> QFrame:
         toolbar = QFrame()
@@ -121,12 +214,23 @@ class PlayerWindow(QMainWindow):
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(8, 10, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setObjectName("sidebarSplitter")
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(5)
+
+        playlist_card = QFrame()
+        playlist_card.setObjectName("playlistCard")
+        playlist_layout = QVBoxLayout(playlist_card)
+        playlist_layout.setContentsMargins(8, 10, 8, 8)
+        playlist_layout.setSpacing(6)
 
         heading = QLabel("PLAYLISTS")
         heading.setObjectName("sectionHeading")
-        layout.addWidget(heading)
+        playlist_layout.addWidget(heading)
 
         playlists = QListWidget()
         playlists.setObjectName("playlistList")
@@ -137,16 +241,48 @@ class PlayerWindow(QMainWindow):
         )
         self._playlist_list = playlists
         self._refresh_playlist_list()
-        layout.addWidget(playlists, 1)
+        playlist_layout.addWidget(playlists, 1)
 
         add_button = QPushButton("+ New Playlist")
         add_button.setObjectName("secondaryButton")
         add_button.clicked.connect(self._create_new_playlist)
-        layout.addWidget(add_button)
+        playlist_layout.addWidget(add_button)
         delete_button = QPushButton("Delete Playlist")
         delete_button.setObjectName("secondaryButton")
         delete_button.clicked.connect(self._delete_selected_playlist)
-        layout.addWidget(delete_button)
+        playlist_layout.addWidget(delete_button)
+        splitter.addWidget(playlist_card)
+
+        preview_card = QFrame()
+        preview_card.setObjectName("trackPreviewCard")
+        preview_layout = QVBoxLayout(preview_card)
+        preview_layout.setContentsMargins(8, 7, 8, 8)
+        preview_layout.setSpacing(5)
+
+        self._track_preview_art = QLabel("No artwork")
+        self._track_preview_art.setObjectName("trackPreviewArtwork")
+        self._track_preview_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._track_preview_art.setFixedSize(ALBUM_ART_SIZE)
+        preview_layout.addWidget(
+            self._track_preview_art,
+            0,
+            Qt.AlignmentFlag.AlignHCenter,
+        )
+
+        self._track_preview_title = QLabel()
+        self._track_preview_title.setObjectName("trackPreviewTitle")
+        self._track_preview_title.setWordWrap(True)
+        self._track_preview_title.setAlignment(
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+        )
+        preview_layout.addWidget(self._track_preview_title)
+
+        splitter.addWidget(preview_card)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([280, 170])
+        layout.addWidget(splitter)
+        self._update_track_preview(None)
         return sidebar
 
     def _build_song_table(self) -> QTabWidget:
@@ -175,12 +311,12 @@ class PlayerWindow(QMainWindow):
         table = QTableWidget(0, 5)
         table.setObjectName("songTable")
         table.setHorizontalHeaderLabels(
-            ["Title", "Album Artist", "Album", "Length", "Date Added (UTC)"]
+            ["Title", "Album Artist", "Album", "Length", "Date Added"]
         )
         table.setAlternatingRowColors(True)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked)
         table.setSortingEnabled(False)
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.horizontalHeader().setStretchLastSection(True)
@@ -190,10 +326,35 @@ class PlayerWindow(QMainWindow):
         table.setColumnWidth(3, 80)
         table.setColumnWidth(4, 170)
 
+        delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), table)
+        delete_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        delete_shortcut.activated.connect(
+            lambda song_table=table: self._delete_song_from_table(song_table)
+        )
+
+        if view == "library":
+            for target in (panel, heading, table.viewport()):
+                target.setAcceptDrops(True)
+                target.installEventFilter(self)
+                self._file_drop_targets.add(target)
+
         self._table_views[table] = (view, playlist_id)
         self._table_songs[table] = {}
         table.cellDoubleClicked.connect(
-            lambda row, _column, song_table=table: self._play_table_row(
+            lambda row, column, song_table=table: self._handle_song_cell_double_click(
+                song_table, row, column
+            )
+        )
+        table.itemChanged.connect(
+            lambda item, song_table=table: self._song_metadata_changed(
+                song_table,
+                item,
+            )
+        )
+        table.cellClicked.connect(
+            lambda row, _column, song_table=table: self._preview_table_row(
                 song_table, row
             )
         )
@@ -211,28 +372,168 @@ class PlayerWindow(QMainWindow):
         table: QTableWidget,
         songs: list[Song],
     ) -> None:
-        table.setSortingEnabled(False)
-        table.setRowCount(len(songs))
-        song_by_path: dict[str, Song] = {}
-        for row, song in enumerate(songs):
-            song_by_path[song.file_path] = song
-            for column, value in enumerate(
-                (
-                    song.title,
-                    song.artist,
-                    song.album,
-                    song.duration,
-                    song.date_added,
-                )
-            ):
-                item = QTableWidgetItem(value)
-                if column == 0:
-                    item.setToolTip(song.file_path)
-                    item.setData(Qt.ItemDataRole.UserRole, song.file_path)
-                table.setItem(row, column, item)
-        self._table_songs[table] = song_by_path
-        table.setSortingEnabled(True)
-        table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        previous_blocked = table.blockSignals(True)
+        try:
+            table.setSortingEnabled(False)
+            table.setRowCount(len(songs))
+            song_by_path: dict[str, Song] = {}
+            for row, song in enumerate(songs):
+                song_by_path[song.file_path] = song
+                for column, value in enumerate(
+                    (
+                        song.title,
+                        song.artist,
+                        song.album,
+                        song.duration,
+                        song.date_added,
+                    )
+                ):
+                    item = (
+                        DateAddedItem(_format_relative_date(value))
+                        if column == 4
+                        else QTableWidgetItem(value)
+                    )
+                    if column < 3:
+                        item.setData(Qt.ItemDataRole.UserRole, song.file_path)
+                        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+                    else:
+                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    if column == 0:
+                        item.setToolTip(song.file_path)
+                    elif column == 4:
+                        item.setToolTip(song.date_added)
+                        item.setData(Qt.ItemDataRole.UserRole, song.date_added)
+                    table.setItem(row, column, item)
+            self._table_songs[table] = song_by_path
+            table.setSortingEnabled(True)
+            table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        finally:
+            table.blockSignals(previous_blocked)
+
+    def _handle_song_cell_double_click(
+        self,
+        table: QTableWidget,
+        row: int,
+        column: int,
+    ) -> None:
+        if column >= 3:
+            self._play_table_row(table, row)
+
+    def _song_metadata_changed(
+        self,
+        table: QTableWidget,
+        item: QTableWidgetItem,
+    ) -> None:
+        field_by_column = {0: "title", 1: "artist", 2: "album"}
+        field = field_by_column.get(item.column())
+        if field is None:
+            return
+
+        file_path = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(file_path, str):
+            return
+
+        try:
+            update_song_metadata(file_path, field, item.text())
+            updated_song = next(
+                song for song in load_songs() if song.file_path == file_path
+            )
+        except (OSError, ValueError, sqlite3.Error, StopIteration) as error:
+            previous_song = self._table_songs.get(table, {}).get(file_path)
+            previous_value = (
+                getattr(previous_song, field)
+                if previous_song is not None
+                else ""
+            )
+            previous_blocked = table.blockSignals(True)
+            item.setText(previous_value)
+            table.blockSignals(previous_blocked)
+            self._show_message(
+                QMessageBox.Icon.Warning,
+                self,
+                "Could Not Save Metadata",
+                str(error),
+            )
+            return
+
+        for song_table, songs_by_path in self._table_songs.items():
+            if file_path not in songs_by_path:
+                continue
+            songs_by_path[file_path] = updated_song
+            previous_blocked = song_table.blockSignals(True)
+            try:
+                was_sorting = song_table.isSortingEnabled()
+                sort_column = song_table.horizontalHeader().sortIndicatorSection()
+                sort_order = song_table.horizontalHeader().sortIndicatorOrder()
+                song_table.setSortingEnabled(False)
+                for row in range(song_table.rowCount()):
+                    path_item = song_table.item(row, 0)
+                    if (
+                        path_item is None
+                        or path_item.data(Qt.ItemDataRole.UserRole) != file_path
+                    ):
+                        continue
+                    song_table.item(row, 0).setText(updated_song.title)
+                    song_table.item(row, 1).setText(updated_song.artist)
+                    song_table.item(row, 2).setText(updated_song.album)
+                song_table.setSortingEnabled(was_sorting)
+                if was_sorting:
+                    song_table.sortItems(sort_column, sort_order)
+            finally:
+                song_table.blockSignals(previous_blocked)
+
+        if self._previewed_song_path == file_path:
+            self._update_track_preview(updated_song)
+
+    def _preview_table_row(self, table: QTableWidget, row: int) -> None:
+        title_item = table.item(row, 0)
+        if title_item is None:
+            return
+        file_path = title_item.data(Qt.ItemDataRole.UserRole)
+        song = self._table_songs.get(table, {}).get(file_path)
+        if song is not None:
+            self._update_track_preview(song)
+
+    def _update_track_preview(self, song: Song | None) -> None:
+        if self._track_preview_title is None or self._track_preview_art is None:
+            return
+
+        self._previewed_song_path = song.file_path if song is not None else None
+        self._track_preview_title.setText(
+            song.title if song is not None else ""
+        )
+        pixmap = self._track_artwork_pixmap(song)
+        if pixmap.isNull():
+            self._track_preview_art.clear()
+            self._track_preview_art.setText("No artwork")
+        else:
+            self._track_preview_art.setText("")
+            self._track_preview_art.setPixmap(pixmap)
+
+    def _track_artwork_pixmap(self, song: Song | None) -> QPixmap:
+        if song is not None:
+            cached_pixmap = self._artwork_pixmaps.get(song.file_path)
+            if cached_pixmap is not None:
+                return cached_pixmap
+
+            image_data = read_embedded_artwork(Path(song.file_path))
+            pixmap = QPixmap()
+            if image_data is not None:
+                pixmap.loadFromData(image_data)
+        else:
+            pixmap = QPixmap()
+
+        if pixmap.isNull():
+            pixmap.load(str(ALBUM_ART_PLACEHOLDER_PATH))
+        if not pixmap.isNull():
+            pixmap = pixmap.scaled(
+                ALBUM_ART_SIZE,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        if song is not None:
+            self._artwork_pixmaps[song.file_path] = pixmap
+        return pixmap
 
     def _refresh_playlist_list(self) -> None:
         self._playlists = {playlist.id: playlist for playlist in list_playlists()}
@@ -383,6 +684,7 @@ class PlayerWindow(QMainWindow):
         if not item.isSelected():
             table.clearSelection()
             table.selectRow(item.row())
+        self._preview_table_row(table, item.row())
 
         view, playlist_id = self._table_views[table]
         menu = QMenu(table)
@@ -406,6 +708,11 @@ class PlayerWindow(QMainWindow):
                         self._add_selected_to_playlist(table, playlist_id)
                     )
                 )
+        menu.addSeparator()
+        delete_action = menu.addAction("Delete Song")
+        delete_action.triggered.connect(
+            lambda _checked=False: self._delete_song_from_table(table)
+        )
         menu.exec(table.viewport().mapToGlobal(position))
 
     def _selected_songs(self, table: QTableWidget) -> list[Song]:
@@ -468,8 +775,36 @@ class PlayerWindow(QMainWindow):
         if not file_paths:
             return
 
-        result = import_songs([Path(file_path) for file_path in file_paths])
+        self._import_music_files([Path(file_path) for file_path in file_paths])
+
+    @staticmethod
+    def _dropped_audio_files(mime_data: QMimeData) -> list[Path]:
+        if not mime_data.hasUrls():
+            return []
+
+        paths = []
+        for url in mime_data.urls():
+            if not url.isLocalFile():
+                continue
+            path = Path(url.toLocalFile())
+            if path.suffix.casefold() in SUPPORTED_EXTENSIONS and path.is_file():
+                paths.append(path)
+        return paths
+
+    def _import_music_files(self, paths: list[Path]) -> None:
+        result = import_songs(paths)
+        self._artwork_pixmaps.clear()
         self._refresh_all_tables()
+        if self._previewed_song_path is not None:
+            previewed_song = next(
+                (
+                    song
+                    for song in load_songs()
+                    if song.file_path == self._previewed_song_path
+                ),
+                None,
+            )
+            self._update_track_preview(previewed_song)
         self._show_import_result(result)
 
     def _delete_selected_song(self) -> None:
@@ -477,14 +812,23 @@ class PlayerWindow(QMainWindow):
         if table is None:
             return
 
+        self._delete_song_from_table(table, notify_if_empty=True)
+
+    def _delete_song_from_table(
+        self,
+        table: QTableWidget,
+        *,
+        notify_if_empty: bool = False,
+    ) -> None:
         songs = self._selected_songs(table)
         if not songs:
-            self._show_message(
-                QMessageBox.Icon.Information,
-                self,
-                "Delete Song",
-                "Select a song first.",
-            )
+            if notify_if_empty:
+                self._show_message(
+                    QMessageBox.Icon.Information,
+                    self,
+                    "Delete Song",
+                    "Select a song first.",
+                )
             return
 
         song = songs[0]
@@ -500,6 +844,10 @@ class PlayerWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
 
+        if song.file_path == self._previewed_song_path:
+            self._update_track_preview(None)
+            self._artwork_pixmaps.pop(song.file_path, None)
+
         playing_song = (
             self._songs[self._current_song_index]
             if 0 <= self._current_song_index < len(self._songs)
@@ -510,8 +858,6 @@ class PlayerWindow(QMainWindow):
             self._player.setSource(QUrl())
             self._current_song_index = -1
             self._songs = []
-            if self._now_playing is not None:
-                self._now_playing.setText("No song selected")
         elif any(item.file_path == song.file_path for item in self._songs):
             self._songs = [
                 item for item in self._songs if item.file_path != song.file_path
@@ -588,6 +934,7 @@ class PlayerWindow(QMainWindow):
     def _connect_player_signals(self) -> None:
         self._player.positionChanged.connect(self._update_position)
         self._player.durationChanged.connect(self._update_duration)
+        self._player.mediaStatusChanged.connect(self._handle_media_status)
         self._player.playbackStateChanged.connect(self._update_play_button)
         self._player.errorOccurred.connect(self._show_playback_error)
 
@@ -633,8 +980,7 @@ class PlayerWindow(QMainWindow):
         self._current_song_index = index
         self._player.setSource(QUrl.fromLocalFile(song.file_path))
         self._player.play()
-        if self._now_playing is not None:
-            self._now_playing.setText(f"{song.title} - {song.artist}")
+        self._update_track_preview(song)
 
     def _toggle_playback(self) -> None:
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -652,8 +998,12 @@ class PlayerWindow(QMainWindow):
 
     def _play_next(self) -> None:
         if self._songs:
-            index = min(len(self._songs) - 1, self._current_song_index + 1)
+            index = (self._current_song_index + 1) % len(self._songs)
             self._play_song(index)
+
+    def _handle_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._play_next()
 
     def _seek(self, position: int) -> None:
         if self._player.duration() > 0:
@@ -701,44 +1051,61 @@ class PlayerWindow(QMainWindow):
     def _build_playback_bar(self) -> QFrame:
         playback = QFrame()
         playback.setObjectName("playbackBar")
-        layout = QHBoxLayout(playback)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(8)
+        layout = QVBoxLayout(playback)
+        layout.setContentsMargins(10, 4, 10, 5)
+        layout.setSpacing(3)
 
-        self._now_playing = QLabel("No song selected")
-        self._now_playing.setObjectName("nowPlaying")
-        layout.addWidget(self._now_playing, 1)
+        controls_layout = QGridLayout()
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setHorizontalSpacing(8)
+        for column in range(3):
+            controls_layout.setColumnStretch(column, 1)
 
+        controls = QWidget()
+        transport_layout = QHBoxLayout(controls)
+        transport_layout.setContentsMargins(0, 0, 0, 0)
+        transport_layout.setSpacing(8)
         previous = QToolButton()
         previous.setText("<<")
         previous.setToolTip("Previous")
         previous.setObjectName("transportButton")
         previous.clicked.connect(self._play_previous)
-        layout.addWidget(previous)
+        transport_layout.addWidget(previous)
 
         self._play_button = QPushButton("PLAY")
         self._play_button.setObjectName("playButton")
         self._play_button.clicked.connect(self._toggle_playback)
-        layout.addWidget(self._play_button)
+        transport_layout.addWidget(self._play_button)
 
         next_button = QToolButton()
         next_button.setText(">>")
         next_button.setToolTip("Next")
         next_button.setObjectName("transportButton")
         next_button.clicked.connect(self._play_next)
-        layout.addWidget(next_button)
+        transport_layout.addWidget(next_button)
+        controls_layout.addWidget(
+            controls,
+            0,
+            1,
+            Qt.AlignmentFlag.AlignCenter,
+        )
+        layout.addLayout(controls_layout)
 
+        progress_layout = QHBoxLayout()
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(8)
         self._elapsed_label = QLabel("0:00")
         self._elapsed_label.setObjectName("timeLabel")
-        layout.addWidget(self._elapsed_label)
+        progress_layout.addWidget(self._elapsed_label)
 
         self._progress_slider = QSlider(Qt.Orientation.Horizontal)
         self._progress_slider.setObjectName("progressSlider")
         self._progress_slider.setRange(0, 0)
         self._progress_slider.sliderMoved.connect(self._seek)
-        layout.addWidget(self._progress_slider, 2)
+        progress_layout.addWidget(self._progress_slider, 1)
 
         self._duration_label = QLabel("0:00")
         self._duration_label.setObjectName("timeLabel")
-        layout.addWidget(self._duration_label)
+        progress_layout.addWidget(self._duration_label)
+        layout.addLayout(progress_layout)
         return playback
