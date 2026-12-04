@@ -4,16 +4,19 @@ import sqlite3
 from pathlib import Path
 
 
+# keep library data local to the current windows account
 LOCAL_DATA_DIRECTORY = (
     Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
     / "MiniPlayer"
 )
 DATABASE_PATH = LOCAL_DATA_DIRECTORY / "songs.db"
 LIBRARY_ROOT_PATH = LOCAL_DATA_DIRECTORY / "library_root.txt"
+# retain paths used by earlier versions so existing libraries can be migrated
 LEGACY_DATABASE_PATH = Path(__file__).resolve().parent / "songs.db"
 LEGACY_LIBRARY_ROOT_PATH = Path(__file__).resolve().parent.parent / "library_root.txt"
 
 
+# prepare local storage and migrate the old schema before the app loads data
 def initialize_database() -> None:
     LOCAL_DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
     if not LIBRARY_ROOT_PATH.exists() and LEGACY_LIBRARY_ROOT_PATH.exists():
@@ -60,6 +63,7 @@ def initialize_database() -> None:
                 WHERE date_added GLOB '????-??-?? ??:??:??'
                 """
             )
+            # older records used paths relative to the saved music folder
             library_root = _saved_library_root()
             song_paths = connection.execute(
                 "SELECT id, file_path FROM songs"
@@ -83,6 +87,7 @@ def initialize_database() -> None:
                             song_id,
                         ),
                     )
+            # keep playlist membership separate from song metadata
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS playlists (
@@ -92,6 +97,7 @@ def initialize_database() -> None:
                 )
                 """
             )
+            # record playlist membership as links between songs and playlists
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS playlist_songs (
@@ -107,6 +113,7 @@ def initialize_database() -> None:
             )
 
 
+# return the old library location when a migration setting is available
 def _saved_library_root() -> Path | None:
     if not LIBRARY_ROOT_PATH.exists():
         return None

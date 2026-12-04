@@ -10,13 +10,16 @@ from mutagen.id3 import TALB, TIT2, TPE2
 from src.database import DATABASE_PATH
 
 
+# keep file selection and import validation on the same supported formats
 SUPPORTED_EXTENSIONS = {".mp3", ".wav"}
+# map common metadata names to raw id3 frame names
 _ID3_FRAME_KEYS = {
     "title": "TIT2",
     "artist": "TPE1",
     "albumartist": "TPE2",
     "album": "TALB",
 }
+# limit file tag edits to fields shown as editable in the library
 _EDITABLE_METADATA_FIELDS = {
     "title": ("title", "TIT2", TIT2),
     "artist": ("artist", "TPE2", TPE2),
@@ -24,6 +27,7 @@ _EDITABLE_METADATA_FIELDS = {
 }
 
 
+# represent the data returned by library queries
 @dataclass(frozen=True)
 class Song:
     title: str
@@ -34,12 +38,14 @@ class Song:
     date_added: str = ""
 
 
+# represent a saved playlist
 @dataclass(frozen=True)
 class Playlist:
     id: int
     name: str
 
 
+# summarize imported files and any issues encountered
 @dataclass(frozen=True)
 class ImportResult:
     imported: list[Song]
@@ -48,6 +54,7 @@ class ImportResult:
     metadata_refreshed: int = 0
 
 
+# support easy tag names and raw id3 frames while keeping a fallback
 def _tag_value(tags: object, key: str, fallback: str) -> str:
     if tags is None:
         return fallback
@@ -89,6 +96,7 @@ def read_song(path: Path) -> Song:
     if audio.tags:
         title = _tag_value(audio.tags, "title", title)
         track_artist = _tag_value(audio.tags, "artist", artist)
+        # prefer the album artist while retaining the track artist as a fallback
         artist = _tag_value(audio.tags, "albumartist", track_artist)
         album = _tag_value(audio.tags, "album", album)
 
@@ -139,6 +147,7 @@ def update_song_metadata(file_path: str, field: str, value: str) -> None:
                     f"Unable to write metadata to {path.name}: {error}"
                 ) from error
 
+            # keep the database value in sync with the tag written to the file
             connection.execute(
                 f"UPDATE songs SET {column} = ? WHERE file_path = ?",
                 (normalized_value, str(path)),
@@ -158,6 +167,7 @@ def read_embedded_artwork(path: Path) -> bytes | None:
         return None
 
     pictures = audio.tags.getall("APIC")
+    # prefer the picture marked as the front cover
     front_cover = next(
         (picture.data for picture in pictures if picture.type == 3 and picture.data),
         None,
@@ -167,6 +177,7 @@ def read_embedded_artwork(path: Path) -> bytes | None:
     return next((picture.data for picture in pictures if picture.data), None)
 
 
+# scan only the files directly inside the selected folder
 def scan_folder(folder: Path) -> list[Song]:
     """Read supported audio files directly inside a folder."""
     songs = []
@@ -181,6 +192,7 @@ def save_songs(songs: list[Song]) -> None:
     date_added = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         with connection:
+            # update metadata for duplicates without changing their original date added
             connection.executemany(
                 """
                 INSERT INTO songs (
@@ -240,6 +252,7 @@ def load_songs(playlist_id: int | None = None) -> list[Song]:
     ]
 
 
+# keep playlist membership in the database instead of copying song records
 def list_playlists() -> list[Playlist]:
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         rows = connection.execute(
@@ -339,6 +352,7 @@ def delete_song(file_path: str) -> None:
             )
 
 
+# import new files and refresh metadata for files already in the library
 def import_songs(paths: list[Path]) -> ImportResult:
     """Read and insert new supported files, skipping existing paths."""
     unique_paths: list[Path] = []
@@ -390,5 +404,6 @@ def import_songs(paths: list[Path]) -> ImportResult:
     return ImportResult(imported, duplicates, failures, len(metadata_updates))
 
 
+# normalize paths before looking up or changing library records
 def _stored_path(file_path: str) -> str:
     return str(Path(file_path).resolve())

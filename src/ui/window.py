@@ -61,6 +61,7 @@ ALBUM_ART_PLACEHOLDER_PATH = (
 ALBUM_ART_SIZE = QSize(128, 128)
 
 
+# show readable dates while leaving the stored timestamp unchanged
 def _format_relative_date(date_added: str) -> str:
     if not date_added:
         return ""
@@ -98,6 +99,7 @@ def _format_relative_date(date_added: str) -> str:
     return f"{years_ago} year{'s' if years_ago != 1 else ''} ago"
 
 
+# sort visible labels using their original timestamps
 class DateAddedItem(QTableWidgetItem):
     def __lt__(self, other: QTableWidgetItem) -> bool:
         if not isinstance(other, DateAddedItem):
@@ -107,7 +109,7 @@ class DateAddedItem(QTableWidgetItem):
         return added_date < other_added_date
 
 
-# added PlayerWindow
+# main window and interactions for the music player
 class PlayerWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -129,6 +131,7 @@ class PlayerWindow(QMainWindow):
         self._elapsed_label: QLabel | None = None
         self._duration_label: QLabel | None = None
         self._progress_slider: QSlider | None = None
+        self._volume_slider: QSlider | None = None
         self._file_drop_targets: set[QWidget] = set()
         self._artwork_pixmaps: dict[str, QPixmap] = {}
         self._previewed_song_path: str | None = None
@@ -136,12 +139,14 @@ class PlayerWindow(QMainWindow):
         self._track_preview_title: QLabel | None = None
         self._build_ui()
         self._connect_player_signals()
+        # use the visible table order as the initial playback sequence
         if self._view_tabs is not None:
             table = self._view_tabs.currentWidget().findChild(QTableWidget)
             if table is not None:
                 self._songs = self._songs_in_table_order(table)
 
     def _build_ui(self) -> None:
+        # keep the library area resizable above the fixed playback controls
         root = QWidget()
         root.setObjectName("root")
         root_layout = QVBoxLayout(root)
@@ -163,6 +168,7 @@ class PlayerWindow(QMainWindow):
         self.setCentralWidget(root)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # send supported local file drops through the normal import flow
         if watched not in self._file_drop_targets:
             return super().eventFilter(watched, event)
 
@@ -211,6 +217,7 @@ class PlayerWindow(QMainWindow):
         return toolbar
 
     def _build_sidebar(self) -> QFrame:
+        # let the playlist card and artwork card resize independently
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
         layout = QVBoxLayout(sidebar)
@@ -286,6 +293,7 @@ class PlayerWindow(QMainWindow):
         return sidebar
 
     def _build_song_table(self) -> QTabWidget:
+        # keep the main library and user playlists in the same tab system
         tabs = QTabWidget()
         tabs.setObjectName("libraryTabs")
         self._view_tabs = tabs
@@ -334,6 +342,13 @@ class PlayerWindow(QMainWindow):
             lambda song_table=table: self._delete_song_from_table(song_table)
         )
 
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            play_shortcut = QShortcut(QKeySequence(key), table)
+            play_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            play_shortcut.activated.connect(
+                lambda song_table=table: self._play_selected_song(song_table)
+            )
+
         if view == "library":
             for target in (panel, heading, table.viewport()):
                 target.setAcceptDrops(True)
@@ -372,6 +387,7 @@ class PlayerWindow(QMainWindow):
         table: QTableWidget,
         songs: list[Song],
     ) -> None:
+        # avoid treating table refreshes as user metadata edits
         previous_blocked = table.blockSignals(True)
         try:
             table.setSortingEnabled(False)
@@ -394,6 +410,7 @@ class PlayerWindow(QMainWindow):
                         else QTableWidgetItem(value)
                     )
                     if column < 3:
+                        # store the path on every editable cell for reliable updates
                         item.setData(Qt.ItemDataRole.UserRole, song.file_path)
                         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                     else:
@@ -424,6 +441,7 @@ class PlayerWindow(QMainWindow):
         table: QTableWidget,
         item: QTableWidgetItem,
     ) -> None:
+        # save the edited tag and refresh matching rows in every open view
         field_by_column = {0: "title", 1: "artist", 2: "album"}
         field = field_by_column.get(item.column())
         if field is None:
@@ -511,6 +529,7 @@ class PlayerWindow(QMainWindow):
             self._track_preview_art.setPixmap(pixmap)
 
     def _track_artwork_pixmap(self, song: Song | None) -> QPixmap:
+        # cache decoded covers to keep track selection responsive
         if song is not None:
             cached_pixmap = self._artwork_pixmaps.get(song.file_path)
             if cached_pixmap is not None:
@@ -563,6 +582,7 @@ class PlayerWindow(QMainWindow):
             )
 
     def _open_playlist(self, item: QListWidgetItem) -> None:
+        # reuse an existing tab when the playlist has already been opened
         playlist_id = item.data(Qt.ItemDataRole.UserRole)
         playlist = self._playlists.get(playlist_id)
         if playlist is None or self._view_tabs is None:
@@ -820,6 +840,7 @@ class PlayerWindow(QMainWindow):
         *,
         notify_if_empty: bool = False,
     ) -> None:
+        # remove library records without deleting the audio file
         songs = self._selected_songs(table)
         if not songs:
             if notify_if_empty:
@@ -939,6 +960,7 @@ class PlayerWindow(QMainWindow):
         self._player.errorOccurred.connect(self._show_playback_error)
 
     def _songs_in_table_order(self, table: QTableWidget) -> list[Song]:
+        # follow the current sorted table order when advancing playback
         songs = self._table_songs.get(table, {})
         ordered: list[Song] = []
         for row in range(table.rowCount()):
@@ -958,6 +980,39 @@ class PlayerWindow(QMainWindow):
         file_path = title_item.data(Qt.ItemDataRole.UserRole)
         song = self._table_songs.get(table, {}).get(file_path)
         if song is None:
+            return
+
+        self._songs = self._songs_in_table_order(table)
+        self._current_song_index = next(
+            (
+                index
+                for index, queued_song in enumerate(self._songs)
+                if queued_song.file_path == song.file_path
+            ),
+            -1,
+        )
+        if self._current_song_index >= 0:
+            self._play_song(self._current_song_index)
+
+    def _play_selected_song(self, table: QTableWidget) -> None:
+        # play a new selection or toggle the current selection without restarting it
+        selected_rows = table.selectionModel().selectedRows()
+        row = selected_rows[0].row() if selected_rows else table.currentRow()
+        title_item = table.item(row, 0) if row >= 0 else None
+        if title_item is None:
+            return
+
+        file_path = title_item.data(Qt.ItemDataRole.UserRole)
+        song = self._table_songs.get(table, {}).get(file_path)
+        if song is None:
+            return
+
+        current_source = self._player.source().toLocalFile()
+        if current_source and Path(current_source).resolve() == Path(song.file_path).resolve():
+            if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self._player.pause()
+            else:
+                self._player.play()
             return
 
         self._songs = self._songs_in_table_order(table)
@@ -1002,6 +1057,7 @@ class PlayerWindow(QMainWindow):
             self._play_song(index)
 
     def _handle_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        # wrap playback when the current track reaches the end
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._play_next()
 
@@ -1049,6 +1105,7 @@ class PlayerWindow(QMainWindow):
         return f"{minutes}:{seconds:02d}"
 
     def _build_playback_bar(self) -> QFrame:
+        # center transport controls and keep volume available at the right
         playback = QFrame()
         playback.setObjectName("playbackBar")
         layout = QVBoxLayout(playback)
@@ -1088,6 +1145,33 @@ class PlayerWindow(QMainWindow):
             0,
             1,
             Qt.AlignmentFlag.AlignCenter,
+        )
+
+        volume_control = QWidget()
+        volume_control.setFixedWidth(160)
+        volume_layout = QHBoxLayout(volume_control)
+        volume_layout.setContentsMargins(0, 0, 0, 0)
+        volume_layout.setSpacing(6)
+        volume_label = QLabel("VOL")
+        volume_label.setObjectName("timeLabel")
+        volume_label.setToolTip("Volume")
+        volume_layout.addWidget(volume_label)
+
+        self._volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self._volume_slider.setObjectName("volumeSlider")
+        self._volume_slider.setRange(0, 100)
+        self._volume_slider.setValue(round(self._audio_output.volume() * 100))
+        self._volume_slider.setToolTip("Volume")
+        self._volume_slider.valueChanged.connect(
+            lambda value: self._audio_output.setVolume(value / 100)
+        )
+        volume_layout.addWidget(self._volume_slider)
+        controls_layout.setColumnMinimumWidth(0, volume_control.width())
+        controls_layout.addWidget(
+            volume_control,
+            0,
+            2,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
         layout.addLayout(controls_layout)
 

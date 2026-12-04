@@ -254,6 +254,19 @@ QMainWindow, #root {
     width: 10px;
 }
 
+#volumeSlider::groove:horizontal {
+    background: #c4c9d1;
+    border: 1px solid #8a9099;
+    height: 5px;
+}
+
+#volumeSlider::handle:horizontal {
+    background: #527eaf;
+    border: 1px solid #315477;
+    margin: -4px 0;
+    width: 10px;
+}
+
 QSplitter::handle {
     background: #9ca3ad;
     width: 4px;
